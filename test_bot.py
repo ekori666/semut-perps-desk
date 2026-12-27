@@ -144,3 +144,22 @@ class TestMainCopy(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCancel(unittest.TestCase):
+    def test_cancel_only_tagged_open_orders(self):
+        captured = {"deletes": []}
+
+        def transport(url, method, data, headers):
+            if method == "GET":
+                return 200, b'{"items":[{"id":"o1","client_order_id":"mf1.abcdef12.3"},{"id":"o2","client_order_id":"mf1:bindnonce"},{"id":"o3","client_order_id":"mf1.abcdef12.4"}],"has_more":false}'
+            if method == "DELETE":
+                captured["deletes"].append(url)
+                return 202, b'{}'
+            return 404, b'{}'
+
+        n = bot.cancel_open_tagged_orders("https://api.example", "key", "abcdef12", transport=transport)
+        self.assertEqual(n, 2)
+        self.assertTrue(any("o1" in u for u in captured["deletes"]))
+        self.assertTrue(any("o3" in u for u in captured["deletes"]))
+        self.assertFalse(any("o2" in u for u in captured["deletes"]))

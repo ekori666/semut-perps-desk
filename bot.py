@@ -512,6 +512,37 @@ def effective_fee_bps(base_url: str, api_key: str) -> float:
 def post_order(base_url: str, api_key: str, order: dict[str, Any], transport: Callable | None = None) -> dict[str, Any]:
     return api_json(base_url, api_key, "/v1/orders", payload=order, transport=transport)
 
+def cancel_open_tagged_orders(base_url: str, api_key: str, commit8: str,
+                             transport: Callable | None = None) -> int:
+    """Cancel open orders tagged mf1.<commit8>.* (never the mf1: bind order)."""
+    cancelled = 0
+    cursor = None
+    tag_prefix = f"mf1.{commit8.lower()}."
+    for _ in range(20):
+        q = "/v1/orders?status=open&limit=200"
+        if cursor:
+            q += f"&cursor={quote(str(cursor), safe='')}"
+        try:
+            page = api_json(base_url, api_key, q, transport=transport)
+        except Exception:
+            break
+        for item in (page.get("items") or []):
+            cid = str(item.get("client_order_id") or "")
+            oid = str(item.get("id") or "")
+            if not oid or not cid.lower().startswith(tag_prefix):
+                continue
+            try:
+                api_json(base_url, api_key, f"/v1/orders/{quote(oid, safe='')}",
+                         method="DELETE", transport=transport)
+                cancelled += 1
+            except Exception:
+                pass
+        cursor = page.get("next_cursor")
+        if not page.get("has_more") or not cursor:
+            break
+    return cancelled
+
+
 def place_tagged_order(base_url: str, api_key: str, commit8: str, counter: int,
                       symbol: str, side: str, order_type: str, price: float,
                       notional: float | None = None, qty: str | None = None,
@@ -709,6 +740,7 @@ def run_cycle(state: PersistedState, config: dict[str, Any]) -> None:
     # flatten if required
     last_action = "hold"
     if should_flatten or stand_down_active(state, now):
+        cancel_open_tagged_orders(base_url, api_key, commit8, transport=transport)
         # place closing orders
         for sym, pos in positions.items():
             if pos.qty == 0:
@@ -731,6 +763,8 @@ def run_cycle(state: PersistedState, config: dict[str, Any]) -> None:
                 pass
             if (not ok) and err and "volume_cap" in err:
                 state.clip_caps[sym] = max(100.0, clip_cap_for(sym, state.clip_caps) / 2.0)
+            if ok and not dry_run:
+                state.accepted_orders += 1
             last_action = "flatten"
         # ensure stand down
         if should_flatten:
@@ -759,6 +793,8 @@ def run_cycle(state: PersistedState, config: dict[str, Any]) -> None:
                 instrument=inst_map.get(target_sym, {}), transport=transport, dry_run=dry_run)
             if (not ok) and err and "volume_cap" in err:
                 state.clip_caps[target_sym] = max(100.0, clip_cap_for(target_sym, state.clip_caps) / 2.0)
+            if ok and not dry_run:
+                state.accepted_orders += 1
             state.assurance_last_ts = now
             assurance_acted = True
             last_action = "assurance_" + side
@@ -767,6 +803,7 @@ def run_cycle(state: PersistedState, config: dict[str, Any]) -> None:
     rebalance_due = (now - state.last_rebalance_ts) >= state.rebalance_interval
     if (not should_flatten and not stand_down_active(state, now) and entries_allowed
             and rebalance_due and not assurance_acted):
+        cancel_open_tagged_orders(base_url, api_key, commit8, transport=transport)
         targets, agg = compute_targets(equity, price_map, scores, allow_short=allow_short)
         # if final 2h no new entries: zero positive new targets? targets all zero already entries_allowed false; but compute targets would open. Guard:
         if not entries_allowed:
@@ -799,6 +836,8 @@ def run_cycle(state: PersistedState, config: dict[str, Any]) -> None:
             if (not ok) and err and "volume_cap" in err:
                 state.clip_caps[sym] = max(100.0, clip_cap_for(sym, state.clip_caps) / 2.0)
             if ok:
+                if not dry_run:
+                    state.accepted_orders += 1
                 last_action = f"rebalance {side} {sym}"
         state.last_rebalance_ts = now
 
