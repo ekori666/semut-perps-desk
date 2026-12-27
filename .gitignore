@@ -1,0 +1,9 @@
+state.json
+heartbeat.json
+bot.log
+bot.jsonl
+*.tmp
+agent-secret.json
+avatar.png
+__pycache__/
+.env
